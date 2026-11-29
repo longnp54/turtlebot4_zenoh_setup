@@ -14,6 +14,8 @@ To prevent DDS multicast storms over Wi-Fi and isolate robot namespaces, DDS tra
 [Create 3 Base] <──(CycloneDDS on usb0)── [RPi: Zenoh Router]
 ```
 
+For this lab, keep the robot's CycloneDDS interface restricted to `usb0`, ROS domain at `0`, and the discovery server disabled. Do not enable `ROS_SUPER_CLIENT` or remove the Zenoh service to troubleshoot missing topics. Preserve each robot's namespace in configuration, launch files and visualization settings. Check the USB connection, robot and bridge services, Wi-Fi endpoints and clocks before changing this architecture.
+
 ## Customization Placeholders (Read Before Starting)
 
 Throughout this guide, replace `<PLACEHOLDER>` values with your own setup parameters:
@@ -85,7 +87,7 @@ zenoh-bridge-ros2dds --version
 mkdir -p <WORKSPACE_DIR>
 cd <WORKSPACE_DIR>
 
-git clone [https://github.com/longnp54/turtlebot4_zenoh_setup.git](https://github.com/longnp54/turtlebot4_zenoh_setup.git)
+git clone https://github.com/longnp54/turtlebot4_zenoh_setup.git
 cd turtlebot4_zenoh_setup
 
 chmod +x turtlebot4/deploy_robot.sh turtlebot4/setup_network.sh
@@ -146,6 +148,8 @@ Choose **either** a quick DHCP connection or a Static IP setup:
   ./setup_network.sh "My_Open_WiFi" "" "192.168.1.101/24" "192.168.1.1"
   ```
 
+  The helper stops if another Netplan file mentions `wlan0` or an existing `50-wifis.yaml` is not managed by the helper. Inspect and reconcile those files manually, preserving any `usb0` configuration. Applying network changes can disconnect an SSH session; use local access when possible.
+
 ### 3. Verify Create 3 USB Connection
 
 Confirm that the Raspberry Pi (`192.168.186.3`) can communicate with the Create 3 base (`192.168.186.2`) over `usb0`:
@@ -181,7 +185,11 @@ cd <WORKSPACE_DIR>/turtlebot4_zenoh_setup
 3. Installs `/etc/turtlebot4/setup.bash` with your chosen `<ROBOT_NAMESPACE>`.
 4. Installs `/etc/turtlebot4/zenoh_rpi.json5` (Zenoh router listening on `tcp/0.0.0.0:7447`).
 5. Installs `/usr/local/sbin/tb4_setup_network.sh` for future network updates.
-6. Enables and starts `/etc/systemd/system/zenoh-bridge.service`, then restarts `turtlebot4.service`.
+6. Restarts `turtlebot4.service`, then enables and restarts `zenoh-bridge.service` to apply the installed configuration.
+
+The deploy also sets the timezone to `Asia/Ho_Chi_Minh`, backs up the Pi's chrony configuration and replaces active `server`/`pool` lines in that file with the lab NTP source `10.11.48.1`. Install chrony beforehand and verify that the gateway provides NTP. Included chrony configuration files can contain additional sources; inspect `chronyc sources -v` and `chronyc tracking` after deployment. The script installs a `/dev/rplidar` rule for USB ID `10c4:ea60`; verify the actual device ID and that the symlink resolves to the intended LiDAR. That rule grants access to all local users and may match other devices with the same USB ID.
+
+The robot Zenoh configuration enables unicast compression and a 4 MiB receive buffer. Compression also depends on support and negotiation with the other endpoint. Verify the bridge starts with the installed Zenoh build and test scan performance on the actual network.
 
 ### Option B: Manual Setup Directly on TurtleBot 4 (Raspberry Pi)
 
@@ -207,8 +215,9 @@ If you prefer to configure the robot directly on the Raspberry Pi without `deplo
    ```bash
    sudo cp ~/turtlebot4/zenoh-bridge.service /etc/systemd/system/zenoh-bridge.service
    sudo systemctl daemon-reload
-   sudo systemctl enable --now zenoh-bridge.service
+   sudo systemctl enable zenoh-bridge.service
    sudo systemctl restart turtlebot4.service
+   sudo systemctl restart zenoh-bridge.service
    ```
 
 ### 1. Verify Zenoh on Each Robot
@@ -240,6 +249,10 @@ nano laptop/zenoh_both.json5
       "tcp/<ROBOT_2_IP>:7447"  // Example: "tcp/192.168.1.102:7447"
     ]
   },
+  transport: {
+    unicast: { compression: { enabled: true } },
+    link: { rx: { buffer_size: 4194304 } }
+  },
   scouting: {
     multicast: {
       enabled: false
@@ -247,7 +260,11 @@ nano laptop/zenoh_both.json5
   },
   plugins: {
     ros2dds: {
-      domain: 0
+      domain: 0,
+      deny: {
+        publishers: ["/multi_robot/.*"],
+        subscribers: ["/multi_robot/.*"]
+      }
     }
   }
 }
@@ -317,6 +334,21 @@ echo "$RMW_IMPLEMENTATION"   # Expected: rmw_cyclonedds_cpp
 echo "$CYCLONEDDS_URI"       # Expected: file:///.../laptop/cyclonedds_laptop.xml
 alias tb
 ```
+
+### Clock drift or missing `/odom` and `/scan`
+
+Keep robot CycloneDDS on `usb0` and the Zenoh bridge active; do not add `wlan0` to the robot CycloneDDS configuration or enable a ROS discovery server to repair Wi-Fi connectivity. Preserve each robot's namespace. Check both the Pi and Create 3 clocks when investigating TF timestamp errors, and check laptop time as well.
+
+In the lab, `10.11.48.1` is the intended NTP source; first confirm that it actually serves NTP and that chrony is installed. Inspect `chronyc sources -v` and `chronyc tracking` on the Pi, and verify the Create 3 time synchronization separately; restarting `turtlebot4.service` does not by itself prove synchronization. Changing timezone only affects displayed local time, not ROS timestamps. Do not blindly append NTP servers or disable existing sources without inspecting the robot's chrony configuration.
+
+On the Pi, inspect each stream (replace `/robot5` with the robot's namespace):
+
+```bash
+ros2 topic echo /robot5/odom --field header.stamp --once
+ros2 topic echo /robot5/scan --field header.stamp --once
+```
+
+These commands capture messages at different times, so their timestamps alone cannot establish a one-second synchronization bound. Compare each stamp with the time at which its message was received, or compare messages captured concurrently, and check TF availability. On the laptop, measure each rate separately: `ros2 topic hz /robot5/scan` and `ros2 topic hz /robot5/odom`.
 
 ### 3. Switch Wi-Fi or Change Static IP Later
 On the robot terminal, run the installed network helper script:

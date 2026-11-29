@@ -29,14 +29,23 @@ if [[ -z "$SSID" || -z "$WLAN_IP" || -z "$WLAN_GW" ]]; then
   exit 1
 fi
 
-# 2. Dọn các file netplan cũ (như 90-NM-*.yaml) cấu hình trùng wlan0 để tránh bị đè routes
-sudo mkdir -p /etc/netplan/backup
+# 2. Không tự di chuyển cấu hình khác: một file có thể chứa cả wlan0 và usb0.
 for f in /etc/netplan/*.yaml; do
   if [[ -f "$f" && "$f" != "/etc/netplan/50-wifis.yaml" ]] && sudo grep -q "wlan0" "$f"; then
-    info "Di chuyển file netplan cũ gây xung đột: $f -> /etc/netplan/backup/"
-    sudo mv "$f" /etc/netplan/backup/
+    warn "File $f cũng nhắc tới wlan0. Hãy kiểm tra và xử lý cấu hình trùng trước khi chạy lại; không tự xóa cấu hình usb0."
+    exit 1
   fi
 done
+
+# Không chèn trực tiếp ký tự đặc biệt vào YAML hoặc ghi đè một file có cấu hình khác.
+if [[ "$SSID" == *'"'* || "$SSID" == *'\'* || "$SSID" == *$'\n'* || "$PASS" == *'"'* || "$PASS" == *'\'* || "$PASS" == *$'\n'* ]]; then
+  warn "SSID hoặc mật khẩu chứa ký tự chưa được hỗ trợ (dấu nháy kép, gạch chéo ngược hoặc xuống dòng)."
+  exit 1
+fi
+if [[ -e /etc/netplan/50-wifis.yaml ]] && ! sudo grep -q 'tb4_setup_network managed' /etc/netplan/50-wifis.yaml; then
+  warn "File /etc/netplan/50-wifis.yaml đã tồn tại và không do script này quản lý; hãy kiểm tra thủ công trước."
+  exit 1
+fi
 
 # 3. Tạo file cấu hình Netplan cho wlan0
 info "Đang cấu hình Wi-Fi ($SSID) với IP tĩnh ($WLAN_IP), Gateway ($WLAN_GW)..."
@@ -49,6 +58,7 @@ else
 fi
 
 sudo tee /etc/netplan/50-wifis.yaml > /dev/null <<EOF
+# tb4_setup_network managed
 network:
   version: 2
   renderer: NetworkManager
@@ -69,8 +79,8 @@ EOF
 
 # 4. Cấp đúng quyền root:root (600) và áp dụng cấu hình mạng
 info "Áp dụng cấu hình Netplan..."
-sudo chown root:root /etc/netplan/*.yaml
-sudo chmod 600 /etc/netplan/*.yaml
+sudo chown root:root /etc/netplan/50-wifis.yaml
+sudo chmod 600 /etc/netplan/50-wifis.yaml
 sudo netplan apply
 sleep 2
 
@@ -101,7 +111,7 @@ else
 fi
 
 # 7. Mở cổng Zenoh (7447/tcp) nếu bật tường lửa UFW & fix Locale
-if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q "active"; then
+if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q '^Status: active'; then
   info "Mở cổng 7447/tcp trên UFW cho Zenoh..."
   sudo ufw allow 7447/tcp >/dev/null
   ok "Đã mở cổng 7447/tcp"

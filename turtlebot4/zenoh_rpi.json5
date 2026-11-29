@@ -3,6 +3,14 @@
   listen: {
     endpoints: ["tcp/0.0.0.0:7447"]
   },
+  transport: {
+    unicast: {
+      compression: { enabled: true }
+    },
+    link: {
+      rx: { buffer_size: 4194304 }
+    }
+  },
   plugins: {
     ros2dds: {
       domain: 0

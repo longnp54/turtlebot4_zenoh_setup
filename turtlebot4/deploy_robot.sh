@@ -14,6 +14,10 @@ fi
 
 ROBOT_IP="$1"
 ROBOT_NAMESPACE="${2:-/robot}"
+if [[ ! "$ROBOT_NAMESPACE" =~ ^/[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
+  echo "[ERROR] Namespace must be a single ROS name such as /robot5"
+  exit 1
+fi
 REMOTE_USER="ubuntu"
 REMOTE_HOST="${REMOTE_USER}@${ROBOT_IP}"
 DEB_PATH="$HOME/zenoh-bridge-ros2dds_1.9.0_arm64.deb"
@@ -65,16 +69,42 @@ if ! command -v zenoh-bridge-ros2dds >/dev/null 2>&1; then
   fi
 fi
 
+sudo install -d -m 755 /etc/turtlebot4
 sudo install -m 644 -o root -g root "$TMP_REMOTE_DIR/cyclonedds_rpi.xml" /etc/turtlebot4/cyclonedds_rpi.xml
 sudo install -m 644 -o root -g root "$TMP_REMOTE_DIR/zenoh_rpi.json5" /etc/turtlebot4/zenoh_rpi.json5
 sudo install -m 644 -o root -g root "$TMP_REMOTE_DIR/setup.bash" /etc/turtlebot4/setup.bash
 sudo install -m 755 -o root -g root "$TMP_REMOTE_DIR/setup_network.sh" /usr/local/sbin/tb4_setup_network.sh
 sudo install -m 644 -o root -g root "$TMP_REMOTE_DIR/zenoh-bridge.service" /etc/systemd/system/zenoh-bridge.service
 
+echo "[INFO] Configuring chrony for lab NTP server 10.11.48.1"
+if ! command -v chronyc >/dev/null 2>&1 || [[ ! -f /etc/chrony/chrony.conf ]]; then
+  echo "[ERROR] Install chrony and ensure /etc/chrony/chrony.conf exists before retrying"
+  exit 1
+fi
+sudo timedatectl set-timezone Asia/Ho_Chi_Minh
+sudo cp -a /etc/chrony/chrony.conf "/etc/chrony/chrony.conf.tb4-backup.$(date +%Y%m%d%H%M%S)"
+sudo sed -i -E 's/^[[:space:]]*(pool|server)[[:space:]]+/# tb4-disabled: &/' /etc/chrony/chrony.conf
+echo 'server 10.11.48.1 iburst prefer' | sudo tee -a /etc/chrony/chrony.conf >/dev/null
+sudo systemctl restart chrony
+if ! sudo chronyc makestep || ! chronyc waitsync 6 0 0 2; then
+  echo "[WARN] Chrony has not confirmed synchronization; inspect chronyc sources -v and tracking"
+fi
+chronyc sources -v || true
+
+echo "[INFO] Installing RPLIDAR udev rule"
+echo 'KERNEL=="ttyUSB*", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", MODE:="0666", GROUP:="dialout", SYMLINK+="rplidar"' | sudo tee /etc/udev/rules.d/99-rplidar.rules >/dev/null
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=tty
+sudo udevadm settle
+if [[ ! -e /dev/rplidar ]]; then
+  echo "[WARN] /dev/rplidar missing; check the device USB ID and cable"
+fi
+
 sudo systemctl daemon-reload
 sudo systemctl restart turtlebot4.service
 sleep 5
-sudo systemctl enable --now zenoh-bridge.service
+sudo systemctl enable zenoh-bridge.service
+sudo systemctl restart zenoh-bridge.service
 
 echo "[INFO] Service states"
 systemctl is-active turtlebot4.service
@@ -83,14 +113,22 @@ systemctl is-active zenoh-bridge.service
 echo "[INFO] Listening ports"
 sudo ss -tlnp | grep 7447 || true
 
-echo "[INFO] Quick topic check"
+echo "[INFO] Quick topic and timestamp check"
 if [[ -f /opt/ros/jazzy/setup.bash ]]; then
+  set +u # ROS setup scripts may reference unset variables.
   source /opt/ros/jazzy/setup.bash
 fi
 if [[ -f /etc/turtlebot4/setup.bash ]]; then
   source /etc/turtlebot4/setup.bash
 fi
-timeout 5 ros2 topic hz "${ROBOT_NAMESPACE}/wheel_status" || true
+set -u
+for topic in odom scan; do
+  echo "[INFO] ${ROBOT_NAMESPACE}/${topic} header timestamp (up to 10 seconds)"
+  timeout 10 ros2 topic echo "${ROBOT_NAMESPACE}/${topic}" --field header.stamp --once || \
+    echo "[WARN] No ${topic} timestamp received; inspect topic and QoS"
+done
+echo "[INFO] Sequential timestamps alone do not establish clock synchronization"
+timeout 5 ros2 topic hz "${ROBOT_NAMESPACE}/scan" || true
 
 echo "[DONE] Robot deploy complete"
 EOF
