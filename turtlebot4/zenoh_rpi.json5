@@ -13,7 +13,12 @@
   },
   plugins: {
     ros2dds: {
-      domain: 0
+      domain: 0,
+      // Create 3 internal topics must stay on this robot.
+      deny: {
+        publishers: [".*/_internal/.*"],
+        subscribers: [".*/_internal/.*"]
+      }
     }
   }
 }
