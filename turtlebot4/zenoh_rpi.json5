@@ -3,6 +3,12 @@
   listen: {
     endpoints: ["tcp/0.0.0.0:7447"]
   },
+  // Do not discover or link to other Zenoh routers on the lab Wi-Fi (students'
+  // robots run the same setup): only the laptop connects here, explicitly.
+  scouting: {
+    multicast: { enabled: false },
+    gossip: { enabled: false }
+  },
   transport: {
     unicast: {
       compression: { enabled: true }

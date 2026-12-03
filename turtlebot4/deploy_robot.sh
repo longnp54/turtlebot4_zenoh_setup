@@ -76,6 +76,18 @@ sudo install -m 644 -o root -g root "$TMP_REMOTE_DIR/setup.bash" /etc/turtlebot4
 sudo install -m 755 -o root -g root "$TMP_REMOTE_DIR/setup_network.sh" /usr/local/sbin/tb4_setup_network.sh
 sudo install -m 644 -o root -g root "$TMP_REMOTE_DIR/zenoh-bridge.service" /etc/systemd/system/zenoh-bridge.service
 
+echo "[INFO] Restarting zenoh-bridge whenever the Create 3 USB link comes back"
+# A Create 3 reboot drops usb0; the bridge then re-creates its routes without
+# removing the old ones and the laptop receives every message 2-3 times.
+sudo tee /etc/NetworkManager/dispatcher.d/90-zenoh-usb0 >/dev/null <<'HOOK'
+#!/bin/sh
+[ "$1" = "usb0" ] && [ "$2" = "up" ] || exit 0
+systemctl is-active --quiet zenoh-bridge.service || exit 0
+logger -t zenoh-usb0 "usb0 up: restarting zenoh-bridge"
+systemctl restart zenoh-bridge.service
+HOOK
+sudo chmod 755 /etc/NetworkManager/dispatcher.d/90-zenoh-usb0
+
 echo "[INFO] Configuring chrony for lab NTP server 10.11.48.1"
 if ! command -v chronyc >/dev/null 2>&1 || [[ ! -f /etc/chrony/chrony.conf ]]; then
   echo "[ERROR] Install chrony and ensure /etc/chrony/chrony.conf exists before retrying"

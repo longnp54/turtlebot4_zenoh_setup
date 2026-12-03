@@ -23,15 +23,29 @@
   scouting: {
     multicast: {
       enabled: false
+    },
+    // Connect only to the robots listed above, never to routers learned from them.
+    gossip: {
+      enabled: false
     }
   },
   plugins: {
     ros2dds: {
       domain: 0,
-      // Visualization topics are local to the laptop; do not route them back.
-      deny: {
-        publishers: ["/multi_robot/.*"],
-        subscribers: ["/multi_robot/.*"]
+      // Route ONLY robot interfaces (/robotN/...). Every laptop interface routed to a
+      // robot becomes a DDS entity on its USB link that the Create 3 must discover:
+      // on 2026-12-03 a `tb` reconnect pushed ~170 laptop service routes (AMCL,
+      // lifecycle, rviz, visual_bridge parameter clients) and the Create 3 froze
+      // (red ring) 35 s later. /multi_robot/..., /rosout, /parameter_events and all
+      // laptop parameter services now stay on the laptop.
+      // An empty list would mean "allow all", so servers get a pattern matching nothing.
+      allow: {
+        publishers: ["^/robot[0-9]+/.*$"],
+        subscribers: ["^/robot[0-9]+/.*$"],
+        service_clients: ["^/robot[0-9]+/.*$"],
+        action_clients: ["^/robot[0-9]+/.*$"],
+        service_servers: ["^$"],
+        action_servers: ["^$"]
       }
     }
   }
