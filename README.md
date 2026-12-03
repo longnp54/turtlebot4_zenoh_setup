@@ -80,6 +80,15 @@ cp ~/Downloads/zenoh-bridge-ros2dds_1.9.0_arm64.deb ~/
 zenoh-bridge-ros2dds --version
 ```
 
+The laptop and every robot must run the **same** bridge version. If the Eclipse apt
+repository is configured, apt may install or upgrade the laptop to a newer release (on
+2026-12-03 the laptop had 1.10.2 while the robots had 1.9.0); pin it:
+
+```bash
+sudo apt install --allow-downgrades -y zenoh-bridge-ros2dds=1.9.0
+sudo apt-mark hold zenoh-bridge-ros2dds
+```
+
 ### 3. Clone Repository & Configure Shell Environment
 
 ```bash
@@ -185,7 +194,8 @@ cd <WORKSPACE_DIR>/turtlebot4_zenoh_setup
 3. Installs `/etc/turtlebot4/setup.bash` with your chosen `<ROBOT_NAMESPACE>`.
 4. Installs `/etc/turtlebot4/zenoh_rpi.json5` (Zenoh router listening on `tcp/0.0.0.0:7447`).
 5. Installs `/usr/local/sbin/tb4_setup_network.sh` for future network updates.
-6. Restarts `turtlebot4.service`, then enables and restarts `zenoh-bridge.service` to apply the installed configuration.
+6. Installs the NetworkManager hook `/etc/NetworkManager/dispatcher.d/90-zenoh-usb0`: whenever `usb0` comes back up (every Create 3 reboot, red-ring recovery, factory reset or firmware update), it restarts `zenoh-bridge.service`. Without it the bridge rebuilds its routes without removing the old ones and the laptop receives every robot message 2–3 times. Each run logs `usb0 up: restarting zenoh-bridge` (`journalctl -t zenoh-usb0`).
+7. Restarts `turtlebot4.service`, then enables and restarts `zenoh-bridge.service` to apply the installed configuration.
 
 The deploy also sets the timezone to `Asia/Ho_Chi_Minh`, backs up the Pi's chrony configuration and replaces active `server`/`pool` lines in that file with the lab NTP source `10.11.48.1`. Install chrony beforehand and verify that the gateway provides NTP. Included chrony configuration files can contain additional sources; inspect `chronyc sources -v` and `chronyc tracking` after deployment. The script installs a `/dev/rplidar` rule for USB ID `10c4:ea60`; verify the actual device ID and that the symlink resolves to the intended LiDAR. That rule grants access to all local users and may match other devices with the same USB ID.
 
@@ -254,21 +264,32 @@ nano laptop/zenoh_both.json5
     link: { rx: { buffer_size: 4194304 } }
   },
   scouting: {
-    multicast: {
-      enabled: false
-    }
+    multicast: { enabled: false },
+    gossip: { enabled: false }
   },
   plugins: {
     ros2dds: {
       domain: 0,
-      deny: {
-        publishers: ["/multi_robot/.*"],
-        subscribers: ["/multi_robot/.*"]
+      allow: {
+        publishers: ["^/robot[0-9]+/.*$"],
+        subscribers: ["^/robot[0-9]+/.*$"],
+        service_clients: ["^/robot[0-9]+/.*$"],
+        action_clients: ["^/robot[0-9]+/.*$"],
+        service_servers: ["^$"],
+        action_servers: ["^$"]
       }
     }
   }
 }
 ```
+
+Only change `connect.endpoints`; keep the rest as in the repository file. The `allow`
+list routes **only** `/robotN/...` interfaces. Every laptop interface that reaches a
+robot becomes a DDS entity on its USB link that the Create 3 must discover: a `tb`
+reconnect once pushed ~170 laptop service routes (AMCL, lifecycle, RViz parameter
+clients) and the Create 3 froze with a red ring ~35 s later. Robot namespaces must
+therefore look like `/robot<number>`. Scouting and gossip are off on both sides
+so no bridge links to other Zenoh routers on the lab Wi-Fi.
 
 ---
 
@@ -349,6 +370,54 @@ ros2 topic echo /robot5/scan --field header.stamp --once
 ```
 
 These commands capture messages at different times, so their timestamps alone cannot establish a one-second synchronization bound. Compare each stamp with the time at which its message was received, or compare messages captured concurrently, and check TF availability. On the laptop, measure each rate separately: `ros2 topic hz /robot5/scan` and `ros2 topic hz /robot5/odom`.
+
+### Robot messages arrive 2–3 times on the laptop (odom 40–60 Hz instead of 20 Hz)
+Happens after a Create 3 reboot when the `90-zenoh-usb0` hook is missing. Compare the
+rate on the Pi (should be normal) with the laptop, then restart only the bridge
+(a few seconds, `turtlebot4.service` and the Create 3 keep running):
+```bash
+ssh -t ubuntu@<ROBOT_IP> 'sudo systemctl restart zenoh-bridge && systemctl is-active zenoh-bridge'
+```
+Install the hook on a robot deployed before it existed:
+```bash
+ssh -t ubuntu@<ROBOT_IP> 'sudo tee /etc/NetworkManager/dispatcher.d/90-zenoh-usb0 >/dev/null <<"HOOK"
+#!/bin/sh
+[ "$1" = "usb0" ] && [ "$2" = "up" ] || exit 0
+systemctl is-active --quiet zenoh-bridge.service || exit 0
+logger -t zenoh-usb0 "usb0 up: restarting zenoh-bridge"
+systemctl restart zenoh-bridge.service
+HOOK
+sudo chmod 755 /etc/NetworkManager/dispatcher.d/90-zenoh-usb0'
+```
+
+### Create 3 light ring solid red, `/odom` stops, teleop does nothing
+Solid red is a Create 3 error (pulsing red is low battery). The Pi side (lidar, Zenoh)
+keeps running; only the Create 3 applications and its web server hang. Check, in order:
+- Laptop bridge config is the repository `allow` list and the bridge versions match
+  (see Phase 1). Do not restart `tb` repeatedly while robots run.
+- Create 3 `ntp.conf` (web UI → Beta Features → Edit ntp.conf) contains only
+  `server 192.168.186.3 prefer iburst minpoll 4 maxpoll 6  # Use RPi4 server`
+  (the Pi serves time over `usb0`; a factory reset restores iRobot's defaults).
+- The Create 3 is not joined to Wi-Fi (web UI → Connect); with Jazzy it must not be.
+- Firmware is `I.0.0.FastDDS` (the "(Iron)" label is expected for Jazzy).
+
+Open the Create 3 web UI through the Pi (keep the terminal open, browse `http://localhost:8080`):
+```bash
+ssh -L 8080:192.168.186.2:80 ubuntu@<ROBOT_IP>
+```
+
+### Lidar stopped (`/scan` 0 Hz)
+On the dock, TurtleBot 4 power saving stops the lidar (`RPLIDAR stopped` in the
+`turtlebot4.service` log). Undocking restarts it, or:
+`ros2 service call <ROBOT_NAMESPACE>/start_motor std_srvs/srv/Empty`.
+
+### Turtlebot service restarts by itself in the middle of a run
+`unattended-upgrades` installs updates (python, boost) and `needrestart` then restarts
+`turtlebot4.service`. Disable automatic updates on every robot and update manually
+between experiments:
+```bash
+ssh -t ubuntu@<ROBOT_IP> 'sudo systemctl disable --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer'
+```
 
 ### 3. Switch Wi-Fi or Change Static IP Later
 On the robot terminal, run the installed network helper script:
