@@ -8,6 +8,8 @@ Type=simple
 User=ubuntu
 Environment="CYCLONEDDS_URI=file:///etc/turtlebot4/cyclonedds_rpi.xml"
 ExecStart=/usr/bin/zenoh-bridge-ros2dds -c /etc/turtlebot4/zenoh_rpi.json5
+# After every (re)start, verify the /tf route QoS (see zenoh-tf-check in deploy_robot.sh).
+ExecStartPost=+/bin/systemctl start --no-block zenoh-tf-check.service
 Restart=always
 RestartSec=3
 

@@ -8,8 +8,10 @@
     // USER INPUT: replace these IPs with your current robot IP addresses.
     // Keep :7447 unless you changed the robot-side zenoh port.
     endpoints: [
-      "tcp/10.11.57.174:7447",
-      "tcp/10.11.57.175:7447"
+      "tcp/10.11.57.171:7447",   // robot1 (R1 front-right)
+      "tcp/10.11.57.172:7447",   // robot2 (R2 front-left)
+      "tcp/10.11.57.174:7447",   // robot4 (R3 rear-left)
+      "tcp/10.11.57.175:7447"    // robot5 (R4 rear-right)
     ]
   },
   transport: {

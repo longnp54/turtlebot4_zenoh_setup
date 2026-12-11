@@ -157,7 +157,7 @@ Choose **either** a quick DHCP connection or a Static IP setup:
   ./setup_network.sh "My_Open_WiFi" "" "192.168.1.101/24" "192.168.1.1"
   ```
 
-  The helper stops if another Netplan file mentions `wlan0` or an existing `50-wifis.yaml` is not managed by the helper. Inspect and reconcile those files manually, preserving any `usb0` configuration. Applying network changes can disconnect an SSH session; use local access when possible.
+  A new or reset TurtleBot 4 already has a `50-wifis.yaml` written by `turtlebot4-setup` (usually a hotspot); the helper backs it up as `50-wifis.yaml.bak.<time>` and replaces it, so the hotspot turns off. The helper stops if another Netplan file mentions `wlan0`, or if `50-wifis.yaml` was written by something else or also configures `eth0`/`usb0`. Inspect and reconcile those files manually, preserving any `usb0` configuration. Applying network changes can disconnect an SSH session; use local access when possible.
 
 ### 3. Verify Create 3 USB Connection
 
@@ -195,7 +195,11 @@ cd <WORKSPACE_DIR>/turtlebot4_zenoh_setup
 4. Installs `/etc/turtlebot4/zenoh_rpi.json5` (Zenoh router listening on `tcp/0.0.0.0:7447`).
 5. Installs `/usr/local/sbin/tb4_setup_network.sh` for future network updates.
 6. Installs the NetworkManager hook `/etc/NetworkManager/dispatcher.d/90-zenoh-usb0`: whenever `usb0` comes back up (every Create 3 reboot, red-ring recovery, factory reset or firmware update), it restarts `zenoh-bridge.service`. Without it the bridge rebuilds its routes without removing the old ones and the laptop receives every robot message 2–3 times. Each run logs `usb0 up: restarting zenoh-bridge` (`journalctl -t zenoh-usb0`).
-7. Restarts `turtlebot4.service`, then enables and restarts `zenoh-bridge.service` to apply the installed configuration.
+7. Installs `zenoh-tf-check.service` (`/usr/local/sbin/tb4_zenoh_tf_check.sh`), started by
+   `zenoh-bridge.service` after every (re)start: it checks that the bridge's DDS reader on
+   `<ns>/tf` is VOLATILE and restarts the bridge (up to 5 times) if not. See *Robot model in
+   RViz: "No transform" for wheels / wheel_drop* below. Log: `journalctl -t zenoh-tf-check`.
+8. Restarts `turtlebot4.service`, then enables and restarts `zenoh-bridge.service` to apply the installed configuration.
 
 The deploy also sets the timezone to `Asia/Ho_Chi_Minh`, backs up the Pi's chrony configuration and replaces active `server`/`pool` lines in that file with the lab NTP source `10.11.48.1`. Install chrony beforehand and verify that the gateway provides NTP. Included chrony configuration files can contain additional sources; inspect `chronyc sources -v` and `chronyc tracking` after deployment. The script installs a `/dev/rplidar` rule for USB ID `10c4:ea60`; verify the actual device ID and that the symlink resolves to the intended LiDAR. That rule grants access to all local users and may match other devices with the same USB ID.
 
@@ -410,6 +414,25 @@ ssh -L 8080:192.168.186.2:80 ubuntu@<ROBOT_IP>
 On the dock, TurtleBot 4 power saving stops the lidar (`RPLIDAR stopped` in the
 `turtlebot4.service` log). Undocking restarts it, or:
 `ros2 service call <ROBOT_NAMESPACE>/start_motor std_srvs/srv/Empty`.
+After unplugging / re-plugging the lidar USB cable the driver keeps the dead port and
+publishes nothing, without an error (`journalctl -k` shows `cp210x ... disconnected`):
+`ssh -t ubuntu@<ROBOT_IP> 'sudo systemctl restart turtlebot4'`.
+
+### Robot model in RViz: "No transform" for wheels / wheel_drop
+Only `base_link` of that robot reaches the laptop; `left_wheel`, `right_wheel`,
+`wheel_drop_*` are missing. The robot bridge copies the QoS of its single `<ns>/tf` DDS
+reader from the first `/tf` writer it discovers: `create3_repub` (TRANSIENT_LOCAL) or
+`robot_state_publisher` (VOLATILE). A TRANSIENT_LOCAL reader cannot receive from the
+VOLATILE writer (Pi log: `robot_state_publisher: New subscription discovered on topic
+'<ns>/tf', requesting incompatible QoS`). The choice is made when the ROBOT bridge
+starts (boot, `90-zenoh-usb0` hook, manual restart); restarting `tb` or RViz on the
+laptop does not change it. zenoh-bridge-ros2dds 1.9.0 cannot force a route QoS, so the
+deploy installs `zenoh-tf-check.service`, which restarts the bridge until the reader is
+VOLATILE. Check / fix by hand:
+```bash
+ssh ubuntu@<ROBOT_IP> 'journalctl -t zenoh-tf-check --no-pager | tail -5'
+ssh -t ubuntu@<ROBOT_IP> 'sudo systemctl restart zenoh-bridge'
+```
 
 ### Turtlebot service restarts by itself in the middle of a run
 `unattended-upgrades` installs updates (python, boost) and `needrestart` then restarts

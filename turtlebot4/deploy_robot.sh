@@ -56,7 +56,9 @@ else
 fi
 
 echo "[INFO] Running remote install and service setup"
-ssh "$REMOTE_HOST" "ROBOT_NAMESPACE='$ROBOT_NAMESPACE' TMP_REMOTE_DIR='$TMP_REMOTE_DIR' DEB_FILE='$(basename "$DEB_PATH")' bash -s" <<'EOF'
+# The install script is copied and run with `ssh -t` so sudo can ask for the password
+# (piping it through `bash -s` leaves sudo without a terminal).
+cat > "$TMP_LOCAL_DIR/remote_install.sh" <<'EOF'
 set -euo pipefail
 
 if ! command -v zenoh-bridge-ros2dds >/dev/null 2>&1; then
@@ -87,6 +89,59 @@ logger -t zenoh-usb0 "usb0 up: restarting zenoh-bridge"
 systemctl restart zenoh-bridge.service
 HOOK
 sudo chmod 755 /etc/NetworkManager/dispatcher.d/90-zenoh-usb0
+
+echo "[INFO] Installing the /tf QoS check that runs after every zenoh-bridge start"
+# The bridge creates ONE DDS reader per topic and copies its QoS from the first writer it
+# discovers. /<ns>/tf has two writers: create3_repub (TRANSIENT_LOCAL) and
+# robot_state_publisher (VOLATILE). If create3_repub wins, the reader is TRANSIENT_LOCAL,
+# cannot match the VOLATILE writer, and the wheel / wheel_drop frames never leave the robot
+# (RViz: "No transform from <ns>/wheel_drop_left"). zenoh-bridge-ros2dds 1.9.0 has no
+# option to force a route QoS, so check and restart the bridge until the reader is VOLATILE.
+sudo tee /usr/local/sbin/tb4_zenoh_tf_check.sh >/dev/null <<'CHECK'
+#!/bin/bash
+set +u
+source /opt/ros/jazzy/setup.bash
+source /etc/turtlebot4/setup.bash
+log() { logger -t zenoh-tf-check "$*"; }
+restarts=0
+sleep 15  # let DDS discovery and the bridge routes settle
+for attempt in $(seq 1 12); do
+  info=$(timeout 30 ros2 topic info "$ROBOT_NAMESPACE/tf" -v --no-daemon 2>/dev/null)
+  reader=$(awk '/Node name:/{n=$3} /Endpoint type:/{e=$3}
+                /Durability:/{if (n=="zenoh_bridge_ros2dds" && e=="SUBSCRIPTION") print $2}' <<<"$info" | head -1)
+  volatile_writers=$(awk '/Endpoint type:/{e=$3} /Durability:/{if (e=="PUBLISHER" && $2=="VOLATILE") c++} END{print c+0}' <<<"$info")
+  if [[ "$reader" == "VOLATILE" ]]; then
+    log "OK: bridge reader on $ROBOT_NAMESPACE/tf is VOLATILE (bridge restarts needed: $restarts)"
+    exit 0
+  fi
+  if [[ "$reader" == "TRANSIENT_LOCAL" && "$volatile_writers" -gt 0 ]]; then
+    if (( restarts >= 5 )); then
+      log "GIVING UP after $restarts restarts: reader on $ROBOT_NAMESPACE/tf is still TRANSIENT_LOCAL"
+      exit 1
+    fi
+    restarts=$((restarts + 1))
+    log "reader on $ROBOT_NAMESPACE/tf is TRANSIENT_LOCAL: wheel frames are lost, restarting zenoh-bridge ($restarts/5)"
+    systemctl restart zenoh-bridge.service
+    sleep 15
+    continue
+  fi
+  sleep 10  # bridge or robot_state_publisher not up yet
+done
+log "could not verify the reader on $ROBOT_NAMESPACE/tf (reader='$reader')"
+exit 1
+CHECK
+sudo chmod 755 /usr/local/sbin/tb4_zenoh_tf_check.sh
+sudo tee /etc/systemd/system/zenoh-tf-check.service >/dev/null <<'UNIT'
+[Unit]
+Description=Check the zenoh-bridge /tf route QoS (TurtleBot 4 wheel frames)
+After=zenoh-bridge.service
+
+[Service]
+Type=oneshot
+# systemd sets no HOME for root services; ros2 then fails ("Failed to get logging directory").
+Environment=HOME=/root
+ExecStart=/usr/local/sbin/tb4_zenoh_tf_check.sh
+UNIT
 
 echo "[INFO] Configuring chrony for lab NTP server 10.11.48.1"
 if ! command -v chronyc >/dev/null 2>&1 || [[ ! -f /etc/chrony/chrony.conf ]]; then
@@ -144,6 +199,8 @@ timeout 5 ros2 topic hz "${ROBOT_NAMESPACE}/scan" || true
 
 echo "[DONE] Robot deploy complete"
 EOF
+scp "$TMP_LOCAL_DIR/remote_install.sh" "$REMOTE_HOST:$TMP_REMOTE_DIR/"
+ssh -t "$REMOTE_HOST" "ROBOT_NAMESPACE='$ROBOT_NAMESPACE' TMP_REMOTE_DIR='$TMP_REMOTE_DIR' DEB_FILE='$(basename "$DEB_PATH")' bash $TMP_REMOTE_DIR/remote_install.sh"
 
 echo "[DONE] Deployment complete for $REMOTE_HOST"
 echo "[NOTE] If robot IP changed, update laptop/zenoh_both.json5 endpoints"
