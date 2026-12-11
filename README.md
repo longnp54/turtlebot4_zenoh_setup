@@ -328,7 +328,7 @@ Keep this terminal running in the background while operating the robots.
 3. **Teleoperate a specific robot:**
    ```bash
    # Example: ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/robot1/cmd_vel
-   ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=<ROBOT_NAMESPACE>/cmd_vel
+   ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=<ROBOT_NAMESPACE>/cmd_vel p stamped:=true -p frame_id:=base_link -p speed:=0.3 -p turn:=0.3
    ```
 
 4. **Visualize a specific robot in RViz2 (with TF remapping):**
