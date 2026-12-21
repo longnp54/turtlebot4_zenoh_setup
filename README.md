@@ -169,7 +169,7 @@ Choose **either** a quick DHCP connection or a Static IP setup:
   ./setup_network.sh "My_Open_WiFi" "" "192.168.1.101/24" "192.168.1.1"
   ```
 
-  A new or reset TurtleBot 4 already has a `50-wifis.yaml` written by `turtlebot4-setup` (usually a hotspot); the helper backs it up as `50-wifis.yaml.bak.<time>` and replaces it, so the hotspot turns off. The helper stops if another Netplan file mentions `wlan0`, or if `50-wifis.yaml` was written by something else or also configures `eth0`/`usb0`. Inspect and reconcile those files manually, preserving any `usb0` configuration. Applying network changes can disconnect an SSH session; use local access when possible.
+  A new or reset TurtleBot 4 already has a `50-wifis.yaml` written by `turtlebot4-setup` (usually a hotspot); the helper backs it up as `50-wifis.yaml.bak.<time>` and replaces it, so the hotspot turns off. The helper writes SSID and IP to `50-wifis.yaml` (mode 644, so `turtlebot4-setup` can read it and keeps these values; if it cannot, its Apply silently restores the hotspot) and gateway/DNS to `60-tb4-routes.yaml`, which `turtlebot4-setup` never touches. The helper stops if another Netplan file mentions `wlan0`, or if `50-wifis.yaml` was written by something else or also configures `eth0`/`usb0`. Inspect and reconcile those files manually, preserving any `usb0` configuration. Applying network changes can disconnect an SSH session; use local access when possible.
 
 ### 3. Verify Create 3 USB Connection
 

@@ -31,7 +31,7 @@ fi
 
 # 2. Never move other configurations automatically: one file may hold both wlan0 and usb0.
 for f in /etc/netplan/*.yaml; do
-  if [[ -f "$f" && "$f" != "/etc/netplan/50-wifis.yaml" ]] && sudo grep -q "wlan0" "$f"; then
+  if [[ -f "$f" && "$f" != "/etc/netplan/50-wifis.yaml" && "$f" != "/etc/netplan/60-tb4-routes.yaml" ]] && sudo grep -q "wlan0" "$f"; then
     warn "File $f also mentions wlan0. Resolve the duplicate configuration and run again; do not delete the usb0 configuration."
     exit 1
   fi
@@ -57,7 +57,10 @@ if [[ -e /etc/netplan/50-wifis.yaml ]] && ! sudo grep -q 'tb4_setup_network mana
   fi
 fi
 
-# 3. Write the netplan configuration for wlan0
+# 3. Write the netplan configuration for wlan0, split so that turtlebot4-setup stays in agreement:
+#    50-wifis.yaml      what turtlebot4-setup reads and rewrites (SSID, password, IP, DHCP). It runs
+#                       as ubuntu: if it cannot read this file it silently applies its hotspot default.
+#    60-tb4-routes.yaml gateway and DNS, which turtlebot4-setup would drop; it never touches this file.
 info "Configuring Wi-Fi ($SSID) with static IP ($WLAN_IP), gateway ($WLAN_GW)..."
 
 if [[ -n "$PASS" ]]; then
@@ -71,26 +74,36 @@ sudo tee /etc/netplan/50-wifis.yaml > /dev/null <<EOF
 # tb4_setup_network managed
 network:
   version: 2
-  renderer: NetworkManager
   wifis:
+    renderer: NetworkManager
     wlan0:
       dhcp4: false
       optional: true
       addresses:
         - $WLAN_IP
+      access-points:
+        $WIFI_AUTH
+EOF
+
+sudo tee /etc/netplan/60-tb4-routes.yaml > /dev/null <<EOF
+# tb4_setup_network managed
+network:
+  version: 2
+  wifis:
+    wlan0:
       routes:
         - to: default
           via: $WLAN_GW
       nameservers:
         addresses: [8.8.8.8, 1.1.1.1]
-      access-points:
-        $WIFI_AUTH
 EOF
 
-# 4. Set root:root ownership (600) and apply the network configuration
+# 4. Apply. 50-wifis.yaml must be readable by ubuntu (turtlebot4-setup writes it that way too,
+#    so a Wi-Fi password is visible to local users of the robot).
 info "Applying the netplan configuration..."
-sudo chown root:root /etc/netplan/50-wifis.yaml
-sudo chmod 600 /etc/netplan/50-wifis.yaml
+sudo chown root:root /etc/netplan/50-wifis.yaml /etc/netplan/60-tb4-routes.yaml
+sudo chmod 644 /etc/netplan/50-wifis.yaml
+sudo chmod 600 /etc/netplan/60-tb4-routes.yaml
 sudo netplan apply
 sleep 2
 
