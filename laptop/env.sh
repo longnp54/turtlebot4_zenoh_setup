@@ -18,5 +18,5 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI="file://$TB4_ZENOH_PROJECT_DIR/laptop/cyclonedds_laptop.xml"
 unset ROS_AUTOMATIC_DISCOVERY_RANGE
 
-# Shortcut that starts the laptop Zenoh bridge
-alias tb="zenoh-bridge-ros2dds -c \"$TB4_ZENOH_PROJECT_DIR/laptop/zenoh_both.json5\""
+# Shortcut that starts the laptop Zenoh bridges: one process per robot (isolated, see tb_all.sh)
+alias tb="bash \"$TB4_ZENOH_PROJECT_DIR/laptop/tb_all.sh\""

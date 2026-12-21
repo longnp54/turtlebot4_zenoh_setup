@@ -16,6 +16,16 @@ To prevent DDS multicast storms over Wi-Fi and isolate robot namespaces, DDS tra
 
 For this lab, keep the robot's CycloneDDS interface restricted to `usb0`, ROS domain at `0`, and the discovery server disabled. Do not enable `ROS_SUPER_CLIENT` or remove the Zenoh service to troubleshoot missing topics. Preserve each robot's namespace in configuration, launch files and visualization settings. Check the USB connection, robot and bridge services, Wi-Fi endpoints and clocks before changing this architecture.
 
+**Laptop side, since 2026-12-17: one `zenoh-bridge-ros2dds` process PER ROBOT**, not one shared process
+for all of them. One shared process means restarting or redeploying ANY
+single robot's bridge disrupts the whole process's internal routing table for a few seconds to minutes,
+stalling odom/scan of the OTHER robots too (ping stays fine; it looks like those robots went silent for
+no reason). Verified same day: redeploying robot3 stalled robot1 + robot5 odom for ~6 min until the
+laptop bridge was restarted; after splitting into 4 processes, restarting robot3's bridge alone caused
+zero interruption to robot1/robot2/robot5. `tb` runs `laptop/tb_all.sh`, which holds the list of robots
+(namespace + IP), generates one config per robot, starts the bridges in parallel and stops them all
+together on Ctrl+C.
+
 ## Customization Placeholders (Read Before Starting)
 
 Throughout this guide, replace `<PLACEHOLDER>` values with your own setup parameters:
@@ -36,7 +46,7 @@ Throughout this guide, replace `<PLACEHOLDER>` values with your own setup parame
 turtlebot4_zenoh_setup/
 ├── laptop/
 │   ├── cyclonedds_laptop.xml   # Locks Laptop CycloneDDS to loopback (lo)
-│   ├── zenoh_both.json5        # Laptop Zenoh peer config with robot IP endpoints
+│   ├── tb_all.sh               # Robot list (namespace + IP); starts one Zenoh bridge per robot
 │   └── env.sh                  # Laptop ROS/Zenoh environment variables & 'tb' alias
 └── turtlebot4/
     ├── cyclonedds_rpi.xml      # Locks Robot CycloneDDS to Create 3 USB link (usb0)
@@ -44,7 +54,9 @@ turtlebot4_zenoh_setup/
     ├── setup.bash              # Robot ROS 2 environment and namespace exports
     ├── zenoh-bridge.service    # Systemd service for auto-starting Zenoh on boot
     ├── setup_network.sh        # Helper script to configure Static Wi-Fi & port 7447
-    └── deploy_robot.sh         # Automated deployment script run from Laptop
+    ├── deploy_robot.sh         # Automated deployment script run from Laptop
+    ├── pallet-localizer.service # Per-robot localizer (multi_robot pallet_localization) as a service
+    └── deploy_localizer.sh     # Builds + (re)starts that service; --install the first time (sudo once)
 ```
 
 ---
@@ -245,54 +257,21 @@ ss -tlnp | grep 7447
 
 ### 2. Register Robot IPs on the Laptop
 
-On your **Laptop**, edit `laptop/zenoh_both.json5` and add `"tcp/<ROBOT_IP>:7447"` under `connect.endpoints` for every robot you want to connect:
+On your **Laptop**, edit the `ROBOTS` list at the top of `laptop/tb_all.sh`, one `"<namespace> <IP>"` line per robot:
 
 ```bash
-nano laptop/zenoh_both.json5
+ROBOTS=(
+  "robot1 <ROBOT_1_IP>"   # Example: "robot1 192.168.1.101"
+  "robot2 <ROBOT_2_IP>"   # Example: "robot2 192.168.1.102"
+)
 ```
 
-```json5
-{
-  mode: "peer",
-  listen: {
-    endpoints: ["tcp/127.0.0.1:0"]
-  },
-  connect: {
-    endpoints: [
-      "tcp/<ROBOT_1_IP>:7447", // Example: "tcp/192.168.1.101:7447"
-      "tcp/<ROBOT_2_IP>:7447"  // Example: "tcp/192.168.1.102:7447"
-    ]
-  },
-  transport: {
-    unicast: { compression: { enabled: true } },
-    link: { rx: { buffer_size: 4194304 } }
-  },
-  scouting: {
-    multicast: { enabled: false },
-    gossip: { enabled: false }
-  },
-  plugins: {
-    ros2dds: {
-      domain: 0,
-      allow: {
-        publishers: ["^/robot[0-9]+/.*$"],
-        subscribers: ["^/robot[0-9]+/.*$"],
-        service_clients: ["^/robot[0-9]+/.*$"],
-        action_clients: ["^/robot[0-9]+/.*$"],
-        service_servers: ["^$"],
-        action_servers: ["^$"]
-      }
-    }
-  }
-}
-```
-
-Only change `connect.endpoints`; keep the rest as in the repository file. The `allow`
-list routes **only** `/robotN/...` interfaces. Every laptop interface that reaches a
+Only edit the `ROBOTS` list; the bridge config is generated from it. Each robot's bridge routes
+**only** its own `/<namespace>/...` interfaces. Every laptop interface that reaches a
 robot becomes a DDS entity on its USB link that the Create 3 must discover: a `tb`
 reconnect once pushed ~170 laptop service routes (AMCL, lifecycle, RViz parameter
-clients) and the Create 3 froze with a red ring ~35 s later. Robot namespaces must
-therefore look like `/robot<number>`. Scouting and gossip are off on both sides
+clients) and the Create 3 froze with a red ring ~35 s later. The namespace in the list must
+match the robot's, without the leading `/`. Scouting and gossip are off on both sides
 so no bridge links to other Zenoh routers on the lab Wi-Fi.
 
 ---
@@ -343,7 +322,7 @@ Keep this terminal running in the background while operating the robots.
 
 ### 1. `tb` is running, but no robot topics appear on Laptop
 - Confirm the robot has finished booting (45–60s) and verify its current IP (`ip -4 -br addr show wlan0`).
-- Ensure the IP in `laptop/zenoh_both.json5` matches `<ROBOT_IP>`, then restart `tb`.
+- Ensure the IP in the `ROBOTS` list of `laptop/tb_all.sh` matches `<ROBOT_IP>`, then restart `tb`.
 - SSH into the robot and verify services and port `7447`:
   ```bash
   systemctl is-active turtlebot4.service
@@ -376,6 +355,21 @@ ros2 topic echo /robot5/scan --field header.stamp --once
 These commands capture messages at different times, so their timestamps alone cannot establish a one-second synchronization bound. Compare each stamp with the time at which its message was received, or compare messages captured concurrently, and check TF availability. On the laptop, measure each rate separately: `ros2 topic hz /robot5/scan` and `ros2 topic hz /robot5/odom`.
 
 ### Robot messages arrive 2–3 times on the laptop (odom 40–60 Hz instead of 20 Hz)
+Root cause (measured 2026-12-18 with `ros2 topic info -v` on the Pi): zenoh-bridge-ros2dds 1.9.0
+keeps one DDS reader (route) for EVERY publisher it has ever seen on a topic and never removes the
+ones whose publisher left. Each restart of a publishing process therefore adds one more copy on the
+laptop (same stamp): robot1's `/robot1/pose` reached 6 readers after 6 localizer restarts, with one
+publisher alive. Only a bridge restart clears them. What restarts it automatically now:
+- `90-zenoh-usb0` hook: Create 3 reboot (below);
+- drop-in `zenoh-bridge.service.d/partof-turtlebot4.conf` (`PartOf=turtlebot4.service`):
+  `systemctl restart turtlebot4` restarts the bridge too;
+- `pallet-localizer.service` restarts the bridge every time the localizer starts.
+The drop-in and the localizer service are installed by `deploy_localizer.sh --install`.
+A second cause seen the same day: localizers started by hand in the background (`setsid ... &`) ignore
+SIGINT, so `pkill -INT` left the old one running next to the new one (two publishers). The service
+(systemd stops the whole group with SIGTERM) and the new deploy_localizer.sh prevent it; check with
+`pgrep -fa '[p]allet_localization/localizer '` (one line per robot).
+
 Happens after a Create 3 reboot when the `90-zenoh-usb0` hook is missing. Compare the
 rate on the Pi (should be normal) with the laptop, then restart only the bridge
 (a few seconds, `turtlebot4.service` and the Create 3 keep running):
@@ -450,4 +444,4 @@ On the robot terminal, run the installed network helper script:
 sudo /usr/local/sbin/tb4_setup_network.sh "<NEW_WIFI_SSID>" "<NEW_WIFI_PASSWORD>" "<NEW_STATIC_IP/CIDR>" "<NEW_GATEWAY>"
 ```
 
-Then update `laptop/zenoh_both.json5` with the new `<ROBOT_IP>` and restart `tb` on your Laptop.
+Then update the `ROBOTS` list in `laptop/tb_all.sh` with the new `<ROBOT_IP>` and restart `tb` on your Laptop.

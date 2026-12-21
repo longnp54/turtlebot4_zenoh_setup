@@ -203,4 +203,4 @@ scp "$TMP_LOCAL_DIR/remote_install.sh" "$REMOTE_HOST:$TMP_REMOTE_DIR/"
 ssh -t "$REMOTE_HOST" "ROBOT_NAMESPACE='$ROBOT_NAMESPACE' TMP_REMOTE_DIR='$TMP_REMOTE_DIR' DEB_FILE='$(basename "$DEB_PATH")' bash $TMP_REMOTE_DIR/remote_install.sh"
 
 echo "[DONE] Deployment complete for $REMOTE_HOST"
-echo "[NOTE] If robot IP changed, update laptop/zenoh_both.json5 endpoints"
+echo "[NOTE] If robot IP changed, update the ROBOTS list in laptop/tb_all.sh"
