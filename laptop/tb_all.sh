@@ -2,15 +2,39 @@
 # Runs ONE zenoh-bridge-ros2dds process per robot (isolated fault domain): restarting or
 # redeploying one robot's bridge no longer disturbs the other robots' odom/scan (2026-12-17,
 # robot3 redeploy stalled robot1+robot5 odom for ~6 min while sharing one process).
+#
+# Usage:
+#   tb                  # connect to every robot in the list below
+#   tb robot1 robot3    # connect only to these robots (use this when others are using the rest)
 set -euo pipefail
 
 # USER INPUT: one line per robot, "<namespace> <IP>". Add, remove or change robots HERE only.
+# The R1-R4 notes are formation positions in the lab's pallet project; other projects can ignore them.
 ROBOTS=(
   "robot1 10.11.63.171"   # R1 front-right
   "robot2 10.11.63.172"   # R2 front-left
   "robot3 10.11.63.173"   # R3 rear-left
+  "robot4 10.11.63.174"
   "robot5 10.11.63.175"   # R4 rear-right
 )
+
+# Keep only the robots named on the command line (no names = all robots).
+if [[ $# -gt 0 ]]; then
+  SELECTED=()
+  for want in "$@"; do
+    found=""
+    for robot in "${ROBOTS[@]}"; do
+      if [[ "${robot%% *}" == "$want" ]]; then found="$robot"; fi
+    done
+    if [[ -z "$found" ]]; then
+      echo "[tb] ERROR: '$want' is not in the ROBOTS list. Available: ${ROBOTS[*]%% *}" >&2
+      exit 1
+    fi
+    # Naming a robot twice must not start two bridges for it.
+    if [[ " ${SELECTED[*]%% *} " != *" $want "* ]]; then SELECTED+=("$found"); fi
+  done
+  ROBOTS=("${SELECTED[@]}")
+fi
 
 # Bridge config for one robot: $1 = namespace, $2 = IP.
 # Route ONLY /<namespace>/...: every laptop interface routed to a robot becomes a DDS entity
